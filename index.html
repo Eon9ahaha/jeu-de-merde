@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Arène FPS</title>
+<meta name="claude:search" content="Petit FPS multijoueur en arène, dans un style rétro à raycasting. On se déplace dans un labyrinthe et on tire sur les autres joueurs connectés, ou sur des robots d’entraînement en solo.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+html,body{height:100%;margin:0}
+body{background:#10131a;color:#eee;font:14px system-ui,sans-serif;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none}
+header,#pad{display:flex;justify-content:space-between;gap:8px;padding:8px}
+canvas{flex:1;min-height:0;width:100%;touch-action:none;cursor:crosshair}
+button{font:600 18px system-ui;padding:12px 16px;border:0;border-radius:8px;background:#2b3344;color:#fff;touch-action:none}
+#tir{background:#c0392b}
+@media (hover:hover){#pad{display:none}}
+</style></head><body>
+<header><b id="hud"></b><span id="info">Connexion…</span></header>
+<canvas id="c" width="480" height="300"></canvas>
+<header><small>ZQSD / WASD : bouger · souris ou ← → : viser · clic ou Espace : tirer</small></header>
+<div id="pad"><span><button data-k="ArrowLeft">⟲</button> <button data-k="KeyW">▲</button> <button data-k="KeyS">▼</button> <button data-k="ArrowRight">⟳</button></span><button id="tir" data-k="Space">TIR</button></div>
+<script>
+const M=["############","#..........#","#.##...##..#","#.#.....#..#","#....##....#","#....##....#","#.#.....#..#","#.##...##..#","#..........#","############"];
+const wall=(x,y)=>M[y|0]?.[x|0]!=='.';
+const c=document.getElementById('c'),g=c.getContext('2d'),W=480,H=300,FOV=1.1;
+const me={x:1.5,y:1.5,a:0,hp:100,k:0,d:0,s:0,hit:{},kb:{}},keys={},seen={};
+let room=null,myId=null,others=[],cool=0,flash=0,hurt=0,last=0;
+function spawn(o){do{o.x=1.5+Math.random()*10|0;o.y=1.5+Math.random()*8|0;o.x+=.5;o.y+=.5}while(wall(o.x,o.y));o.hp=100}
+spawn(me);
+const bots=[{},{}];bots.forEach(b=>{spawn(b);b.a=Math.random()*6});
+const num=v=>Number.isFinite(v)?v:0;
+function ray(a){let d=0,x=me.x,y=me.y;const dx=Math.cos(a)*.02,dy=Math.sin(a)*.02;while(!wall(x,y)&&d<20){x+=dx;y+=dy;d+=.02}return d}
+function rel(o){let a=Math.atan2(o.y-me.y,o.x-me.x)-me.a;a=Math.atan2(Math.sin(a),Math.cos(a));return{o,a,d:Math.hypot(o.x-me.x,o.y-me.y)}}
+const targets=()=>others.length?others:bots;
+function shoot(){
+ if(cool>0)return;cool=.35;flash=.08;
+ const wd=ray(me.a);
+ const t=targets().map(rel).filter(r=>r.d<wd&&Math.abs(r.a)<Math.atan(.3/r.d)).sort((a,b)=>a.d-b.d)[0];
+ if(!t)return;
+ if(others.length){me.hit[t.o.id]=(me.hit[t.o.id]||0)+1}
+ else{t.o.hp-=25;if(t.o.hp<=0){me.k++;spawn(t.o)}}
+}
+function sync(list){
+ const self=list.find(p=>p.sameTab);if(self)myId=self.peer;
+ others=[];
+ for(const p of list){
+  const s=p.presence;
+  if(p.sameTab||p.kind!=='viewer'||!Number.isFinite(s.x)||!Number.isFinite(s.y))continue;
+  others.push({id:p.peer,x:s.x,y:s.y,hp:num(s.hp),k:num(s.k)});
+  const hit=num(s.hit?.[myId]),kb=num(s.kb?.[myId]);
+  const old=seen[p.peer]||(seen[p.peer]={hit,kb});
+  if(hit>old.hit){me.hp-=25*Math.min(4,hit-old.hit);hurt=.3;
+   if(me.hp<=0){me.d++;me.kb[p.peer]=(me.kb[p.peer]||0)+1;spawn(me)}}
+  if(kb>old.kb)me.k+=kb-old.kb;
+  old.hit=hit;old.kb=kb;
+ }
+}
+function move(dt){
+ me.a+=((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0))*2.6*dt;
+ const f=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0),s=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+ const dx=(Math.cos(me.a)*f-Math.sin(me.a)*s)*2.5*dt,dy=(Math.sin(me.a)*f+Math.cos(me.a)*s)*2.5*dt;
+ if(!wall(me.x+dx+Math.sign(dx)*.2,me.y))me.x+=dx;
+ if(!wall(me.x,me.y+dy+Math.sign(dy)*.2))me.y+=dy;
+ if(!others.length)for(const b of bots){const x=b.x+Math.cos(b.a)*dt,y=b.y+Math.sin(b.a)*dt;if(wall(x+Math.cos(b.a)*.3,y+Math.sin(b.a)*.3))b.a=Math.random()*6.28;else{b.x=x;b.y=y}}
+}
+function draw(){
+ g.fillStyle='#232a3a';g.fillRect(0,0,W,H/2);g.fillStyle='#3a332c';g.fillRect(0,H/2,W,H/2);
+ const z=[];
+ for(let i=0;i<W;i+=3){
+  const a=(i/W-.5)*FOV,d=ray(me.a+a),p=d*Math.cos(a),h=Math.min(H*2,H/p);z[i/3]=d;
+  g.fillStyle=`hsl(210 25% ${Math.max(10,55-p*5)}%)`;g.fillRect(i,(H-h)/2,3,h);
+ }
+ for(const r of targets().map(rel).sort((a,b)=>b.d-a.d)){
+  if(Math.abs(r.a)>FOV)continue;
+  const h=H/r.d,x=W/2+r.a/FOV*W,w=h*.4,top=H/2-h*.3;
+  for(let i=x-w/2;i<x+w/2;i+=3){
+   if(i<0||i>=W||z[i/3|0]<r.d)continue;
+   g.fillStyle=others.length?'#e74c3c':'#f1c40f';g.fillRect(i,top+h*.2,3,h*.6);
+   if(Math.abs(i-x)<w*.3){g.fillStyle='#f5cba7';g.fillRect(i,top,3,h*.2)}
+  }
+ }
+ g.fillStyle='#fff';g.fillRect(W/2-6,H/2,13,1);g.fillRect(W/2,H/2-6,1,13);
+ g.fillStyle='#777';g.fillRect(W/2+20,H-60,26,60);
+ if(flash>0){g.fillStyle='#ffd34d';g.fillRect(W/2+20,H-80,26,20)}
+ if(hurt>0){g.fillStyle='rgba(220,0,0,.35)';g.fillRect(0,0,W,H)}
+}
+function loop(t){
+ const dt=Math.min(.05,(t-last)/1000||0);last=t;
+ cool-=dt;flash-=dt;hurt-=dt;
+ if(keys.Space)shoot();
+ move(dt);draw();
+ document.getElementById('hud').textContent=`❤ ${me.hp} · Éliminations ${me.k} · Morts ${me.d}`;
+ document.getElementById('info').textContent=others.length?`${others.length+1} joueurs · meilleur adverse : ${Math.max(...others.map(o=>o.k))}`:room?'Seul : robots d’entraînement':'Mode solo';
+ if(room)room.presence({x:+me.x.toFixed(2),y:+me.y.toFixed(2),hp:me.hp,k:me.k,hit:me.hit,kb:me.kb}).catch(()=>{});
+ requestAnimationFrame(loop);
+}
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='Space'||e.code.startsWith('Arrow'))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+c.addEventListener('mousedown',()=>{if(document.pointerLockElement!==c)c.requestPointerLock?.();else shoot()});
+addEventListener('mousemove',e=>{if(document.pointerLockElement===c)me.a+=e.movementX*.0025});
+for(const b of document.querySelectorAll('[data-k]')){
+ b.onpointerdown=()=>keys[b.dataset.k]=true;
+ b.onpointerup=b.onpointerleave=b.onpointercancel=()=>keys[b.dataset.k]=false;
+}
+requestAnimationFrame(loop);
+const es=new EventSource('/events');let busy=false,sent=0;
+es.onmessage=e=>{const m=JSON.parse(e.data);
+ if(m.id){const id=m.id;myId=id;for(const k in seen)delete seen[k];
+  room={presence:async st=>{if(busy||Date.now()-sent<50)return;busy=true;sent=Date.now();
+   try{await fetch('/state?id='+id,{method:'POST',body:JSON.stringify(st)})}finally{busy=false}}}}
+ else sync(m.all.map(p=>({...p,sameTab:p.peer===myId,kind:'viewer'})));
+};
+es.onerror=()=>{room=null;others=[]};
+</script></body></html>
